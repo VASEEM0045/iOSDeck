@@ -27,8 +27,8 @@ jobs:
           bash build.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: DroidDeck
-          path: build/DroidDeck.ipa
+          name: iOSDeck
+          path: build/iOSDeck.ipa
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -40,10 +40,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: DroidDeck
+          name: iOSDeck
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "DroidDeck ${GITHUB_REF_NAME#v}" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" DroidDeck.ipa --clobber
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "iOSDeck ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" iOSDeck.ipa --clobber

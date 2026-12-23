@@ -35,21 +35,29 @@ __attribute__((naked, noinline)) static void *ask(void *at, size_t n, const void
     __asm__("ret");
 }
 enum { LEAVE, APPROVE, SCRIPT, CHANGE };
+#define CS_DEBUGGED 0x10000000
 static bool has_debugger(void) {
     struct kinfo_proc p = {0};
     size_t n = sizeof p;
     return !sysctl((int[]){CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()}, 4, &p, &n, NULL, 0) && p.kp_proc.p_flag & P_TRACED;
 }
+static bool has_jit(void) {
+    uint32_t flags = 0;
+    return !csops(getpid(), 0, &flags, sizeof flags) && (flags & CS_DEBUGGED);
+}
 // Maps n bytes to run code from. writable is a second view of the same memory, the only one that can be written to; vm_deallocate it when done.
 EX void *shell_code(void *at, size_t n, bool fixed, void **writable) {
-    if (!has_debugger()) { note("%zu bytes of code after the debugger left", n); return NULL; }
+    bool dbg = has_debugger();
+    if (!dbg && !has_jit()) { note("%zu bytes of code after the debugger left", n); return NULL; }
     n = (n + vm_page_size - 1) & ~(vm_page_size - 1);
-    void *p = mmap(at, n, PROT_READ | PROT_EXEC, (fixed ? MAP_FIXED : 0) | MAP_PRIVATE | MAP_ANON, -1, 0);
+    int prot = dbg ? (PROT_READ | PROT_EXEC) : (PROT_READ | PROT_WRITE | PROT_EXEC);
+    void *p = mmap(at, n, prot, (fixed ? MAP_FIXED : 0) | MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) { note("no memory for %zu bytes of code at %p", n, at); return NULL; }
+    if (!dbg && mprotect(p, n, PROT_READ | PROT_EXEC)) { note("mprotect rx failed for %zu bytes at %p", n, p); munmap(p, n); return NULL; }
     vm_address_t other = 0;
     vm_prot_t now, most;
     kern_return_t r = KERN_FAILURE;
-    if (ask(p, n, NULL, APPROVE) &&
+    if ((!dbg || ask(p, n, NULL, APPROVE)) &&
         !(r = vm_remap(mach_task_self(), &other, n, 0, VM_FLAGS_ANYWHERE, mach_task_self(), (vm_address_t)p, false, &now, &most, VM_INHERIT_NONE)) &&
         !(r = vm_protect(mach_task_self(), other, n, false, VM_PROT_READ | VM_PROT_WRITE))) { *writable = (void *)other; return p; }
     note("no permission for %zu bytes of code at %p (%d)", n, p, r);
@@ -59,8 +67,8 @@ EX void *shell_code(void *at, size_t n, bool fixed, void **writable) {
 }
 EX void shell_leave_debugger(void) { if (has_debugger()) ask(NULL, 0, NULL, LEAVE); }
 
-static NSString *const NOT_FOUND = @"DroidDeck can't load Steam on this iOS version yet.", *const NOT_CHANGED = @"The app was not unlocked. StikDebug is the only app known to do that so far. "
-    "Press Try again. If StikDebug has a script chosen for DroidDeck, remove it: the app brings its own.";
+static NSString *const NOT_FOUND = @"iOSDeck can't load Steam on this iOS version yet.", *const NOT_CHANGED = @"The app was not unlocked. "
+    "Open iOSDeck with JIT from TrollStore, or use StikDebug.";
 
 // Files that dyld gets from memory
 
@@ -123,6 +131,18 @@ static int my_fcntl(int fd, int what, void *with) {
 static bool redirect(uint32_t *at, void *to) {
     struct { uint32_t code[2]; void *to; } jump = {{0x58000050, 0xD61F0200}, to};  // ldr x16, the address after the next instruction; br x16
     if (!memcmp(at, &jump, sizeof jump)) return true;
+    if (!has_debugger()) {
+        uintptr_t page = (uintptr_t)at & ~(vm_page_size - 1), size = (((uintptr_t)(at + 4) + vm_page_size - 1) & ~(vm_page_size - 1)) - page;
+        kern_return_t r = vm_protect(mach_task_self(), page, size, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+        if (!r) {
+            memcpy(at, &jump, sizeof jump);
+            vm_protect(mach_task_self(), page, size, false, VM_PROT_READ | VM_PROT_EXECUTE);
+            sys_icache_invalidate(at, sizeof jump);
+        } else {
+            note("dyld vm_protect failed: %d", r);
+        }
+        return !memcmp(at, &jump, sizeof jump);
+    }
     void *answer = ask(at, sizeof jump, &jump, CHANGE);
     if (memcmp(at, &jump, sizeof jump)) {
         // A script that is not ours does not know CHANGE, but each one can approve pages. That writes to the first byte of a page and makes it this
@@ -201,15 +221,15 @@ void shell_notes(void) {
     uint32_t flags = 0;
     csops(getpid(), 0, &flags, sizeof flags);
     NSDictionary *app = NSBundle.mainBundle.infoDictionary;
-    note("DroidDeck %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
+    note("iOSDeck %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
 }
-bool shell_unlocked(void) { return has_debugger(); }
-// With the debugger attached: starts Steam in the window. Returns what is wrong, or nil.
+bool shell_unlocked(void) { return has_debugger() || has_jit(); }
+// With the debugger attached or TrollStore JIT enabled: starts Steam in the window. Returns what is wrong, or nil.
 NSString *shell_start(UIWindow *window, NSString *valve) {
     // StikDebug's own script for all apps does not know CHANGE, but takes additions to itself.
     static const char addition[4096] = "commands[3]=r=>{const f=littleEndianHexStringToNumber(/;02:([0-9a-f]{16});/.exec(r)[1]),n=x1.toString(16);"
         "send_command('M'+x0.toString(16)+','+n+':'+send_command('m'+f.toString(16)+','+n))}";
-    ask((void *)addition, strlen(addition), NULL, SCRIPT);
+    if (has_debugger()) ask((void *)addition, strlen(addition), NULL, SCRIPT);
     if (!gather()) return @"A part of the app is missing. Install it again.";
     NSString *problem = reach_dyld();
     if (problem) return problem;

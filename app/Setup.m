@@ -14,7 +14,7 @@ extern NSString *shell_device(void);
 #define SAVED NSUserDefaults.standardUserDefaults
 static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug", *const VPN_PAGE = @"https://apps.apple.com/app/clash-mi/id6744321968";
 static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2FDroid-Deck%2FDroidDeck-iOS%2Fmain%2Fapp%2Floopback.yaml&name=DroidDeck.yaml";
-static NSString *const NOT_PAIRED = @"The iPhone does not know DroidDeck any more. Pair it again.";
+static NSString *const NOT_PAIRED = @"The iPhone does not know iOSDeck any more. Pair it again.";
 static void open_page(NSString *url) { [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil]; }
 static bool can_open(NSString *url) { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:url]]; }
 
@@ -144,18 +144,32 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.starting; }
 
 - (bool)stikdebug { return can_open(@"stikdebug://"); }
+- (bool)trollstore { return can_open(@"apple-magnifier://"); }
+- (bool)usingTrollStore {
+    NSNumber *chosen = [SAVED objectForKey:@"useTrollStore"];
+    if (chosen) return chosen.boolValue;
+    return [self trollstore];
+}
 // Whether the app unlocks itself: what the player chose, or else what is set up already
 - (bool)own {
+    if ([self usingTrollStore]) return false;
     NSNumber *chosen = [SAVED objectForKey:@"unlockItself"];
     return unlock_possible() && (chosen ? chosen.boolValue : unlock_paired() || ![self stikdebug]);
 }
 - (void)useOwn:(bool)own {
+    [SAVED setBool:NO forKey:@"useTrollStore"];
     [SAVED setBool:own forKey:@"unlockItself"];
+    self.problem = nil;
+    [self refresh];
+}
+- (void)useTrollStoreMethod {
+    [SAVED setBool:YES forKey:@"useTrollStore"];
     self.problem = nil;
     [self refresh];
 }
 - (Page)page {
     if (!valve_here() || !windows_here()) return STEAM;
+    if ([self usingTrollStore]) return HOME;
     if (![self own]) return [self stikdebug] ? HOME : STIKDEBUG;
     if (!unlock_paired()) return PAIR;
     return [SAVED boolForKey:@"setUp"] && (self.vpn == 1 || can_open(@"clashmi://")) ? HOME : VPN;
@@ -227,8 +241,11 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     if (self.vpn == 1) self.vpn = -1;
     [self look];
     [self refresh];
-    if (self.starting && !self.asking && !self.started) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{  // from StikDebug
-        if (!self.started && !self.asking && self.starting) [self stop:@"StikDebug did not unlock the app. Check that its VPN is on."];
+    if (self.starting && !self.asking && !self.started && !shell_unlocked()) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{  // from StikDebug / TrollStore
+        if (!self.started && !self.asking && self.starting && !shell_unlocked()) {
+            [self stop:[self usingTrollStore] ? @"TrollStore did not enable JIT. Open TrollStore, tap iOSDeck, and choose Open with JIT."
+                                               : @"StikDebug did not unlock the app. Check that its VPN is on."];
+        }
     });
 }
 
@@ -287,7 +304,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     Page page = [self page];
     bool vpnApp = can_open(@"clashmi://"), profile = [SAVED boolForKey:@"vpnProfile"];
     // Drawn anew only when something is different, so that an open menu stays
-    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.problem];
+    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %d %d %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self usingTrollStore], [self stikdebug], shell_unlocked(), self.broken, self.problem];
     if ([now isEqual:self.drawn]) return;
     self.drawn = now;
     for (UIStackView *s in @[self.content, self.bottom]) for (UIView *v in s.arrangedSubviews) [v removeFromSuperview];
@@ -305,7 +322,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (void)drawSteam {
     bool update = valve_here();
     [self head:0 picture:@"arrow.down.to.line" title:update ? @"One moment" : @"Get Steam"
-           why:update ? @"This version of DroidDeck brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
+           why:update ? @"This version of iOSDeck brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
     if (self.busy) {
         self.bar = [UIProgressView new]; self.bar.progressTintColor = BLUE; self.bar.trackTintColor = [UIColor colorWithWhite:1 alpha:.12];
         self.amount = text(update ? @"Unpacking" : @"Starting the download", 14, UIFontWeightRegular, SOFT);
@@ -319,10 +336,10 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
 }
 - (void)drawPair {
-    [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
+    [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if iOSDeck may unlock itself. You do this once."];
     [self add:card(@[step(1, @"Open Settings with the button below", @"Allow the local network if iOS asks", false),
                      step(2, @"Go to Privacy & Security, then Developer Mode", nil, false),
-                     step(3, @"Tap Pair with DroidDeck", @"Then come back here", false)]) space:12];
+                     step(3, @"Tap Pair with iOSDeck", @"Then come back here", false)]) space:12];
     [self.bottom addArrangedSubview:[self button:@"Open Settings" does:^{ [self pair]; }]];
     [self.bottom addArrangedSubview:[self link:@"Use StikDebug instead" does:^{ [self useOwn:false]; }]];
 }
@@ -340,9 +357,10 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
                                                    : [self link:@"Use StikDebug instead" does:^{ [self useOwn:false]; }]];
 }
 - (void)drawStikDebug {
-    [self head:1 picture:@"lock.open" title:@"Install StikDebug" why:@"iOS lets Steam run only if something unlocks DroidDeck. StikDebug, a free app, does it at every start."];
+    [self head:1 picture:@"lock.open" title:@"Install StikDebug" why:@"iOS lets Steam run only if something unlocks iOSDeck. StikDebug, a free app, does it at every start."];
     [self add:card(@[step(1, @"Install StikDebug", @"Its page explains how", false), step(2, @"Set it up, with its VPN", nil, false), step(3, @"Come back here", nil, false)]) space:12];
     [self.bottom addArrangedSubview:[self button:@"Get StikDebug" does:^{ open_page(STIKDEBUG_PAGE); }]];
+    [self.bottom addArrangedSubview:[self link:@"Use TrollStore (Open with JIT)" does:^{ [self useTrollStoreMethod]; }]];
     if (unlock_possible()) [self.bottom addArrangedSubview:[self link:@"Set up without StikDebug" does:^{ [self useOwn:true]; }]];
 }
 - (UIView *)title:(NSString *)title {
@@ -351,12 +369,15 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     return s;
 }
 - (void)drawHome {
-    bool own = [self own], off = own && self.vpn == 0;
+    bool ts = [self usingTrollStore], own = [self own], off = own && self.vpn == 0;
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
-    [self add:stack(UILayoutConstraintAxisHorizontal, 14, @[logo(52), stack(UILayoutConstraintAxisVertical, 1, @[text(@"DroidDeck", 26, UIFontWeightBold, UIColor.whiteColor),
+    [self add:stack(UILayoutConstraintAxisHorizontal, 14, @[logo(52), stack(UILayoutConstraintAxisVertical, 1, @[text(@"iOSDeck", 26, UIFontWeightBold, UIColor.whiteColor),
         text([@"Version " stringByAppendingString:version], 13, UIFontWeightRegular, SOFT)])]) space:20];
 
-    UIView *state = !own ? row(symbol(@"lock.open", 20, BLUE), @"StikDebug unlocks the app", @"Its VPN has to be on", nil)
+    UIView *state = ts ? (shell_unlocked()
+            ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"JIT enabled", @"Unlocked by TrollStore", nil)
+            : row(symbol(@"lock.open", 20, BLUE), @"TrollStore unlocks the app", @"Open with JIT in TrollStore, or tap below", nil))
+        : !own ? row(symbol(@"lock.open", 20, BLUE), @"StikDebug unlocks the app", @"Its VPN has to be on", nil)
         : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN is off", @"Turn it on in Clash Mi, with the DroidDeck profile.", nil)
         : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
         : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
@@ -364,13 +385,20 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 
     [self add:[self title:@"Start"] space:8];
     NSMutableArray *start = [NSMutableArray arrayWithObject:row(nil, @"Start Steam when the app opens", @"To undo it in Steam, hold the controller button at the top", toggle(@"startAtOnce"))];
-    if (unlock_possible()) {
-        UIAction *(^way)(NSString *, bool) = ^(NSString *name, bool yes) {
-            UIAction *a = [UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *x) { [self useOwn:yes]; }];
-            a.state = yes == own ? UIMenuElementStateOn : UIMenuElementStateOff;
-            return a;
-        };
-        [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"DroidDeck", true), way(@"StikDebug", false)]))];
+    {
+        NSMutableArray *methods = [NSMutableArray new];
+        UIAction *tsAction = [UIAction actionWithTitle:@"TrollStore (JIT)" image:nil identifier:nil handler:^(UIAction *x) { [self useTrollStoreMethod]; }];
+        tsAction.state = ts ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [methods addObject:tsAction];
+        if (unlock_possible()) {
+            UIAction *ownAction = [UIAction actionWithTitle:@"iOSDeck" image:nil identifier:nil handler:^(UIAction *x) { [self useOwn:true]; }];
+            ownAction.state = (!ts && own) ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [methods addObject:ownAction];
+        }
+        UIAction *stikAction = [UIAction actionWithTitle:@"StikDebug" image:nil identifier:nil handler:^(UIAction *x) { [self useOwn:false]; }];
+        stikAction.state = (!ts && !own) ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [methods addObject:stikAction];
+        [start addObject:row(nil, @"Unlocked by", nil, menu(methods))];
     }
     [self add:card(start) space:12];
 
@@ -413,7 +441,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 }
 - (void)reset:(bool)steam {
     unlock_forget();
-    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"startAtOnce"]) [SAVED removeObjectForKey:key];
+    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"useTrollStore", @"startAtOnce"]) [SAVED removeObjectForKey:key];
     if (steam) valve_forget();
     self.vpn = -1;
     self.problem = nil;
@@ -464,12 +492,22 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     });
 }
 // StikDebug gets the script with the request, so nothing has to be set up in it. It comes back to this app by itself.
+// TrollStore relaunches the app with JIT enabled via apple-magnifier://enable-jit.
 - (void)ask {
+    if (shell_unlocked()) { [self start]; return; }
+    if ([self usingTrollStore]) {
+        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"apple-magnifier://enable-jit?bundle-id=%@", NSBundle.mainBundle.bundleIdentifier]];
+        self.doing.text = @"Waiting for TrollStore";
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL opened) {
+            if (!opened) [self stop:@"TrollStore did not open. Open TrollStore, tap iOSDeck, and choose Open with JIT."];
+        }];
+        return;
+    }
     if ([self own]) { [self askHelper]; return; }
     NSData *script = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"unlock" ofType:@"js"]];
     NSString *code = [[[script base64EncodedStringWithOptions:0] stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
     code = [code stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"="]];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"stikdebug://enable-jit?bundle-id=%@&pid=%d&script-name=DroidDeck&script-data=%@", NSBundle.mainBundle.bundleIdentifier, getpid(), code]];
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"stikdebug://enable-jit?bundle-id=%@&pid=%d&script-name=iOSDeck&script-data=%@", NSBundle.mainBundle.bundleIdentifier, getpid(), code]];
     self.doing.text = @"Waiting for StikDebug";
     [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL opened) {
         if (!opened) [self stop:@"StikDebug did not open."];
@@ -507,7 +545,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     shell_leave_debugger();
     self.started = false;
     self.broken = shell_unlocked();
-    [self stop:[NSString stringWithFormat:@"%@%@\n\nDroidDeck %@ on %@\n%@", problem, self.broken ? @" Close the app and open it again." : @"",
+    [self stop:[NSString stringWithFormat:@"%@%@\n\niOSDeck %@ on %@\n%@", problem, self.broken ? @" Close the app and open it again." : @"",
                 NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], shell_device(), detail]];
     if (!self.broken) [self wait];
 }

@@ -45,11 +45,11 @@ if [ -n "$SDK" ]; then export SDKROOT=$(cygpath -m "$PWD/$SDK") CC_aarch64_apple
 cargo build -q --release --target aarch64-apple-ios --manifest-path unlock/Cargo.toml
 RUST=(build/unlock-ios/aarch64-apple-ios/release/libunlock.a -framework Security -framework SystemConfiguration -Wl,-dead_strip -Wl,-S -Wl,-x)
 "${CC[@]}" "${FLAGS[@]}" -framework Foundation -Wl,-e,_NSExtensionMain -fapplication-extension unlock/helper.m "${RUST[@]}" -o build/UnlockHelper
-"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
+"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/iOSDeck
 # Tools that install the app ask Apple for the rights that they find here. Only a Mac can write them; iloader gives this one by itself.
-if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck; fi
+if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/iOSDeck; fi
 # Our part of Wine, unless wine/pack.py has just made it
 url=$(grep -o 'https://[^"]*' app/windows-pack.json) zip=wine/out/$(basename "$url")
 mkdir -p wine/out
 [ -s "$zip" ] || curl -fsSL -o "$zip" "$url" || gh release download "$(basename "$zip" .zip)" -R Droid-Deck/DroidDeck-iOS -D wine/out
-$PY app/pack.py build/DroidDeck.ipa "${VERSION:-0.0.0}"
+$PY app/pack.py build/iOSDeck.ipa "${VERSION:-0.0.0}"
