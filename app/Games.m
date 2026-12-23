@@ -381,6 +381,10 @@ uint64_t game_pictures(void) {
     uint64_t (*count)(void) = lib ? dlsym(lib, "windows_pictures") : NULL;
     return count ? count() : 0;
 }
+static void custom_ended(int code) {
+    probe_log("custom game exited with %d", code);
+    tell(@"Game closed", [NSString stringWithFormat:@"Game exited (code %d).", code], @"Close iOSDeck", ^{ _exit(0); });
+}
 __attribute__((visibility("default"))) bool game_run_custom(NSString *exe, NSString *folder) {
     if (!has_room()) return false;
     NSString *documents = windows_folder().stringByDeletingLastPathComponent;
@@ -429,10 +433,7 @@ __attribute__((visibility("default"))) bool game_run_custom(NSString *exe, NSStr
     NSMutableString *args = [NSMutableString string];
     char *const *env = proton ? with_settings(proton, empty, args) : empty;
     probe_log("custom game: exe=%s dir=%s prefix=%s", winExe.UTF8String, winDir.UTF8String, prefix.UTF8String);
-    return game_start(prefix, winExe, args, winDir, env, NULL, ^(int code) {
-        probe_log("custom game exited with %d", code);
-        tell(@"Game closed", [NSString stringWithFormat:@"%@ exited (code %d).", exe.lastPathComponent, code], @"Close iOSDeck", ^{ _exit(0); });
-    });
+    return game_start(prefix, winExe, args, winDir, env, NULL, custom_ended);
 }
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {

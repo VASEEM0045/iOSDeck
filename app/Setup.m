@@ -566,7 +566,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Choose Game Executable" message:name preferredStyle:UIAlertControllerStyleActionSheet];
     for (NSString *exe in exes) {
         NSString *label = [exe substringFromIndex:destFolder.length + 1];
-        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAction *a) {
+        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [self saveCustomGame:name exe:exe folder:destFolder];
         }]];
     }
