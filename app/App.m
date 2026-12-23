@@ -153,7 +153,7 @@ static void tell_memory(void) {
     probe_log("memory: %llu MB in use, graphics %lu MB, by label%s", v.phys_footprint >> 20, (unsigned long)[MTLCreateSystemDefaultDevice() currentAllocatedSize] >> 20, line);
 }
 extern void leaks_start(void), sample_threads(void);
-extern bool game_test(void), game_prepare(void);
+extern bool game_test(void), game_prepare(void), game_run_custom(NSString *exe, NSString *folder);
 extern void controls_start(UIWindow *over);
 // Everything that brings code is loaded in the first seconds, so the debugger is only needed until then. Without it the app is faster, and
 // StikDebug can go to sleep. Chromium comes last. Development only: with Documents/debugger.txt it stays, to show crashes on the PC.
@@ -211,6 +211,25 @@ static void run(void) {
     say(@"Steam stopped");
 }
 
+EX void app_start_custom(UIWindow *window, NSString *exe, NSString *folder) {
+    documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    NSString *log = [documents stringByAppendingPathComponent:@"probe.log"];
+    rename(log.fileSystemRepresentation, [documents stringByAppendingPathComponent:@"probe-before.log"].fileSystemRepresentation);
+    log_fd = open(log.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    dup2(log_fd, 1); dup2(log_fd, 2);
+    UIView *v = window.rootViewController.view;
+    title = [[UILabel alloc] initWithFrame:v.bounds];
+    title.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    title.textColor = UIColor.whiteColor; title.font = [UIFont boldSystemFontOfSize:20];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.text = [NSString stringWithFormat:@"Starting %@", exe.lastPathComponent];
+    [v addSubview:title];
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    controls_start(window);
+    NSThread *t = [[NSThread alloc] initWithBlock:^{ game_run_custom(exe, folder); }];
+    t.stackSize = 16 << 20;
+    [t start];
+}
 EX void app_start(UIWindow *window, NSString *valve) {
     documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     valve_folder = valve;

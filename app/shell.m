@@ -4,11 +4,13 @@
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 #include <mach-o/dyld_images.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -23,7 +25,7 @@ static char last_note[300];
 #define note shell_note
 void note(const char *fmt, ...) {
     va_list a; va_start(a, fmt); vsnprintf(last_note, sizeof last_note, fmt, a); va_end(a);
-    fprintf(notes, "%s\n", last_note); fflush(notes);
+    if (notes) { fprintf(notes, "%s\n", last_note); fflush(notes); }
 }
 const char *shell_last_note(void) { return last_note; }
 
@@ -50,10 +52,8 @@ EX void *shell_code(void *at, size_t n, bool fixed, void **writable) {
     bool dbg = has_debugger();
     if (!dbg && !has_jit()) { note("%zu bytes of code after the debugger left", n); return NULL; }
     n = (n + vm_page_size - 1) & ~(vm_page_size - 1);
-    int prot = dbg ? (PROT_READ | PROT_EXEC) : (PROT_READ | PROT_WRITE | PROT_EXEC);
-    void *p = mmap(at, n, prot, (fixed ? MAP_FIXED : 0) | MAP_PRIVATE | MAP_ANON, -1, 0);
+    void *p = mmap(at, n, PROT_READ | PROT_EXEC, (fixed ? MAP_FIXED : 0) | MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) { note("no memory for %zu bytes of code at %p", n, at); return NULL; }
-    if (!dbg && mprotect(p, n, PROT_READ | PROT_EXEC)) { note("mprotect rx failed for %zu bytes at %p", n, p); munmap(p, n); return NULL; }
     vm_address_t other = 0;
     vm_prot_t now, most;
     kern_return_t r = KERN_FAILURE;
@@ -216,8 +216,23 @@ NSString *shell_device(void) {
     sysctlbyname("kern.osversion", build, &b, NULL, 0);
     return [NSString stringWithFormat:@"%s, iOS %@ (%s)", model, UIDevice.currentDevice.systemVersion, build];
 }
+static void shell_crashed(int sig, siginfo_t *si, void *ctx) {
+    if (notes) {
+        ucontext_t *u = ctx;
+        fprintf(notes, "CRASH signal %d at %p, pc %p, lr %p\n", sig, si ? si->si_addr : NULL,
+                u ? (void *)u->uc_mcontext->__ss.__pc : NULL, u ? (void *)u->uc_mcontext->__ss.__lr : NULL);
+        fflush(notes);
+        void *f[40];
+        backtrace_symbols_fd(f, backtrace(f, 40), fileno(notes));
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
 void shell_notes(void) {
     notes = fopen([NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"shell.log"].fileSystemRepresentation, "w");
+    struct sigaction sa = {.sa_sigaction = shell_crashed, .sa_flags = SA_SIGINFO};
+    int sigs[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE};
+    for (int i = 0; i < 6; i++) sigaction(sigs[i], &sa, NULL);
     uint32_t flags = 0;
     csops(getpid(), 0, &flags, sizeof flags);
     NSDictionary *app = NSBundle.mainBundle.infoDictionary;
@@ -240,5 +255,18 @@ NSString *shell_start(UIWindow *window, NSString *valve) {
     note("app %p, start %p %s", h, start, start ? "" : dlerror());
     if (!start) return @"The app's code didn't load.";
     start(window, valve);
+    return nil;
+}
+NSString *shell_start_custom(UIWindow *window, NSString *exe, NSString *folder) {
+    if (!gather()) return @"A part of the app is missing. Install it again.";
+    NSString *problem = reach_dyld();
+    if (problem) return problem;
+    NSString *app = [run_folder stringByAppendingPathComponent:@"app.dylib"];
+    shell_view(app.fileSystemRepresentation, NULL, NULL);
+    void *h = dlopen(app.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+    void (*start_custom)(UIWindow *, NSString *, NSString *) = h ? dlsym(h, "app_start_custom") : NULL;
+    note("custom app %p, start %p %s", h, start_custom, start_custom ? "" : dlerror());
+    if (!start_custom) return @"The app's code didn't load.";
+    start_custom(window, exe, folder);
     return nil;
 }

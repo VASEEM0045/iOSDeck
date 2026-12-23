@@ -2,11 +2,12 @@
 // the app's own helper (Unlock.m), for which the iPhone is paired with the app once and a VPN app leads back to the iPhone itself; StikDebug does it
 // otherwise. After that there is one screen, with the options and the button that unlocks the app and starts Steam.
 #import "Unlock.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 typedef void (^Tell)(double part);
 extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_install(void);
 extern void valve_forget(void);
-extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
+extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve), *shell_start_custom(UIWindow *, NSString *exe, NSString *folder);
 extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_debugger(void);
 extern const char *shell_last_note(void);
 extern NSString *shell_device(void);
@@ -126,7 +127,7 @@ static UIButton *pick(NSString *key, NSArray<NSString *> *names, NSArray<NSNumbe
 
 typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 
-@interface Setup : UIViewController
+@interface Setup : UIViewController <UIDocumentPickerDelegate>
 @property(nonatomic) UIScrollView *scroll;
 @property(nonatomic) UIStackView *content, *bottom;
 @property(nonatomic) UIView *splash;
@@ -168,7 +169,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self refresh];
 }
 - (Page)page {
-    if (!valve_here() || !windows_here()) return STEAM;
+    if (!windows_here() || (!valve_here() && ![SAVED boolForKey:@"skipSteam"])) return STEAM;
     if ([self usingTrollStore]) return HOME;
     if (![self own]) return [self stikdebug] ? HOME : STIKDEBUG;
     if (!unlock_paired()) return PAIR;
@@ -220,7 +221,11 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (void)wait {
     __block int turn = 0;
     self.watch = [NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(NSTimer *t) {
-        if (shell_unlocked() && valve_here() && windows_here()) [self start];
+        NSDictionary *pending = [SAVED dictionaryForKey:@"pendingCustomGame"];
+        if (shell_unlocked() && windows_here() && pending[@"exe"] && pending[@"folder"]) {
+            [SAVED removeObjectForKey:@"pendingCustomGame"];
+            [self startCustomGame:pending[@"exe"] folder:pending[@"folder"]];
+        } else if (shell_unlocked() && valve_here() && windows_here()) [self start];
         else if (++turn % 8 == 0) [self look];
     }];
 }
@@ -334,6 +339,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self add:card(@[row(symbol(@"checkmark.seal", 20, BLUE), @"Valve's own client", @"Downloaded from Valve, 330 MB, and never changed", nil),
                      row(symbol(@"gamecontroller", 20, BLUE), @"Your Windows games", @"With the Proton that Steam downloads", nil)]) space:12];
     [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
+    if (!update) [self.bottom addArrangedSubview:[self link:@"Skip Steam (use Files app games)" does:^{ [self skipSteam]; }]];
 }
 - (void)drawPair {
     [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if iOSDeck may unlock itself. You do this once."];
@@ -402,6 +408,23 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     }
     [self add:card(start) space:12];
 
+    [self add:[self title:@"Games from Files"] space:8];
+    NSArray *customGames = [SAVED arrayForKey:@"customGames"] ?: @[];
+    NSMutableArray *gameRows = [NSMutableArray new];
+    for (NSUInteger i = 0; i < customGames.count; i++) {
+        NSDictionary *g = customGames[i];
+        UIButton *play = [self link:@"Play" does:^{ [self launchCustomGame:g]; }];
+        UIButton *del = [self link:@"Remove" does:^{ [self removeCustomGameAtIndex:i]; }];
+        del.configuration.baseForegroundColor = AMBER;
+        for (UIButton *b in @[play, del]) { UIButtonConfiguration *look = b.configuration; look.contentInsets = NSDirectionalEdgeInsetsZero; b.configuration = look; }
+        UIStackView *actions = stack(UILayoutConstraintAxisHorizontal, 14, @[play, del]);
+        [gameRows addObject:row(symbol(@"gamecontroller", 20, BLUE), g[@"name"], [g[@"exe"] lastPathComponent], actions)];
+    }
+    UIButton *addBtn = [self link:@"Add" does:^{ [self addGameFromFiles]; }];
+    { UIButtonConfiguration *look = addBtn.configuration; look.contentInsets = NSDirectionalEdgeInsetsZero; addBtn.configuration = look; }
+    [gameRows addObject:row(symbol(@"folder.badge.plus", 20, BLUE), @"Add game from Files app", @"Select a game folder or .exe file", addBtn)];
+    [self add:card(gameRows) space:12];
+
     [self add:[self title:@"On-screen controls"] space:8];
     [self add:card(@[row(nil, @"Size", nil, pick(@"controlsSize", @[@"Small", @"Medium", @"Large"], @[@.85, @1, @1.15])),
                      row(nil, @"Visibility", nil, pick(@"controlsAlpha", @[@"Faint", @"Medium", @"Strong"], @[@.35, @.6, @.9])),
@@ -420,11 +443,15 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self add:card(@[row(nil, @"Log of the last start", @"Without your login name", share), row(nil, @"Set up again", nil, anew)]) space:12];
 
     if (self.broken) return;
-    [self.bottom addArrangedSubview:[self button:off ? @"Turn on the VPN" : @"Start Steam" does:^{
-        if (off) open_page(@"clashmi://connect");
-        else { self.problem = nil; [self go:true]; [self ask]; }
-    }]];
-    if (off) [self.bottom addArrangedSubview:[self link:@"Add the profile again" does:^{ [self addProfile]; }]];
+    if (valve_here()) {
+        [self.bottom addArrangedSubview:[self button:off ? @"Turn on the VPN" : @"Start Steam" does:^{
+            if (off) open_page(@"clashmi://connect");
+            else { self.problem = nil; [self go:true]; [self ask]; }
+        }]];
+        if (off) [self.bottom addArrangedSubview:[self link:@"Add the profile again" does:^{ [self addProfile]; }]];
+    } else {
+        [self.bottom addArrangedSubview:[self button:@"Add Game from Files" does:^{ [self addGameFromFiles]; }]];
+    }
 }
 
 // Doing
@@ -441,7 +468,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 }
 - (void)reset:(bool)steam {
     unlock_forget();
-    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"useTrollStore", @"startAtOnce"]) [SAVED removeObjectForKey:key];
+    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"useTrollStore", @"skipSteam", @"pendingCustomGame", @"startAtOnce"]) [SAVED removeObjectForKey:key];
     if (steam) valve_forget();
     self.vpn = -1;
     self.problem = nil;
@@ -469,6 +496,132 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
             : outcome == UNLOCK_NEEDS_IMAGE ? @"Apple's developer image could not be downloaded. Check the internet connection."
             : outcome == UNLOCK_FAILED ? [NSString stringWithFormat:@"The app could not unlock itself.\n%s", shell_last_note()] : nil];
     });
+}
+- (void)skipSteam {
+    if (self.busy) return;
+    self.busy = true;
+    self.problem = nil;
+    [self refresh];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        bool windows = windows_here() || windows_install();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = false;
+            if (windows) [SAVED setBool:YES forKey:@"skipSteam"];
+            else self.problem = @"Wine could not be unpacked. There may be too little space on this iPhone.";
+            [self refresh];
+        });
+    });
+}
+- (void)addGameFromFiles {
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder, UTTypeData] asCopy:NO];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url = urls.firstObject;
+    if (!url) return;
+    BOOL accessed = [url startAccessingSecurityScopedResource];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    NSString *customRoot = [docs stringByAppendingPathComponent:@"CustomGames"];
+    [fm createDirectoryAtPath:customRoot withIntermediateDirectories:YES attributes:nil error:nil];
+
+    BOOL isDir = NO;
+    [fm fileExistsAtPath:url.path isDirectory:&isDir];
+    NSString *name = isDir ? url.lastPathComponent : url.lastPathComponent.stringByDeletingPathExtension;
+    NSString *destFolder = [customRoot stringByAppendingPathComponent:name];
+    [fm removeItemAtPath:destFolder error:nil];
+
+    NSError *err = nil;
+    if (isDir) {
+        [fm copyItemAtURL:url toURL:[NSURL fileURLWithPath:destFolder] error:&err];
+    } else {
+        [fm createDirectoryAtPath:destFolder withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm copyItemAtURL:url toURL:[NSURL fileURLWithPath:[destFolder stringByAppendingPathComponent:url.lastPathComponent]] error:&err];
+    }
+    if (accessed) [url stopAccessingSecurityScopedResource];
+
+    if (err) {
+        self.problem = [NSString stringWithFormat:@"Could not copy %@: %@", name, err.localizedDescription];
+        [self refresh];
+        return;
+    }
+
+    NSMutableArray<NSString *> *exes = [NSMutableArray new];
+    NSDirectoryEnumerator *it = [fm enumeratorAtPath:destFolder];
+    for (NSString *rel in it) {
+        if ([rel.pathExtension.lowercaseString isEqualToString:@"exe"]) [exes addObject:[destFolder stringByAppendingPathComponent:rel]];
+    }
+    if (!exes.count) {
+        [fm removeItemAtPath:destFolder error:nil];
+        self.problem = [NSString stringWithFormat:@"No .exe file found in %@.", name];
+        [self refresh];
+        return;
+    }
+    if (exes.count == 1) {
+        [self saveCustomGame:name exe:exes[0] folder:destFolder];
+        return;
+    }
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Choose Game Executable" message:name preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *exe in exes) {
+        NSString *label = [exe substringFromIndex:destFolder.length + 1];
+        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAction *a) {
+            [self saveCustomGame:name exe:exe folder:destFolder];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.view;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+- (void)saveCustomGame:(NSString *)name exe:(NSString *)exe folder:(NSString *)folder {
+    NSMutableArray *games = [([SAVED arrayForKey:@"customGames"] ?: @[]) mutableCopy];
+    [games addObject:@{@"name": name, @"exe": exe, @"folder": folder}];
+    [SAVED setObject:games forKey:@"customGames"];
+    self.problem = nil;
+    self.drawn = nil;
+    [self refresh];
+}
+- (void)removeCustomGameAtIndex:(NSUInteger)idx {
+    NSMutableArray *games = [([SAVED arrayForKey:@"customGames"] ?: @[]) mutableCopy];
+    if (idx >= games.count) return;
+    NSString *folder = games[idx][@"folder"];
+    if (folder) [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
+    [games removeObjectAtIndex:idx];
+    [SAVED setObject:games forKey:@"customGames"];
+    self.drawn = nil;
+    [self refresh];
+}
+- (void)launchCustomGame:(NSDictionary *)game {
+    self.problem = nil;
+    if (shell_unlocked()) {
+        [self startCustomGame:game[@"exe"] folder:game[@"folder"]];
+    } else {
+        [SAVED setObject:game forKey:@"pendingCustomGame"];
+        [self go:true];
+        [self ask];
+    }
+}
+- (void)startCustomGame:(NSString *)exe folder:(NSString *)folder {
+    if (self.started || self.busy) return;
+    if (!self.starting) [self go:true];
+    self.started = true;
+    [self.watch invalidate];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *w = self.view.window;
+        [self startCustomWindow:exe folder:folder in:w tries:20];
+    });
+}
+- (void)startCustomWindow:(NSString *)exe folder:(NSString *)folder in:(UIWindow *)w tries:(int)tries {
+    if (w.bounds.size.height > w.bounds.size.width && tries) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ [self startCustomWindow:exe folder:folder in:w tries:tries - 1]; });
+        return;
+    }
+    UIViewController *plain = [Screen new];
+    plain.view.backgroundColor = BACK;
+    w.rootViewController = plain;
+    NSString *problem = shell_start_custom(w, exe, folder);
+    if (problem) [self failed:problem in:w];
 }
 - (void)download {
     if (self.busy) return;

@@ -381,6 +381,59 @@ uint64_t game_pictures(void) {
     uint64_t (*count)(void) = lib ? dlsym(lib, "windows_pictures") : NULL;
     return count ? count() : 0;
 }
+__attribute__((visibility("default"))) bool game_run_custom(NSString *exe, NSString *folder) {
+    if (!has_room()) return false;
+    NSString *documents = windows_folder().stringByDeletingLastPathComponent;
+    NSString *gameName = folder.lastPathComponent.length ? folder.lastPathComponent : exe.lastPathComponent.stringByDeletingPathExtension;
+    NSString *prefix = [[documents stringByAppendingPathComponent:@"CustomGames"] stringByAppendingPathComponent:[gameName stringByAppendingString:@".pfx"]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:prefix withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSString *proton = nil;
+    NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:common error:nil]) {
+        if ([n hasPrefix:@"Proton"] && !windows) {
+            NSString *cand = [NSString stringWithFormat:@"%@/%@/proton", common, n];
+            NSString *w = put_together(cand);
+            if (w) { windows = w; proton = cand; }
+        }
+    }
+    if (proton) {
+        make_prefix(proton, prefix);
+        link_proton(proton, prefix);
+    } else {
+        for (NSString *d in @[@"drive_c/windows/system32", @"drive_c/windows/syswow64", @"drive_c/users/steamuser/AppData/Roaming", @"drive_c/users/steamuser/AppData/Local", @"drive_c/users/steamuser/Documents"]) {
+            [fm createDirectoryAtPath:[prefix stringByAppendingPathComponent:d] withIntermediateDirectories:YES attributes:nil error:nil];
+        }
+    }
+
+    NSString *driveC = [prefix stringByAppendingPathComponent:@"drive_c"];
+    [fm createDirectoryAtPath:driveC withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *gameLink = [driveC stringByAppendingPathComponent:@"game"];
+    [fm removeItemAtPath:gameLink error:nil];
+    [fm createSymbolicLinkAtPath:gameLink withDestinationPath:folder error:nil];
+
+    NSString *rel = [exe hasPrefix:folder] ? [exe substringFromIndex:folder.length] : [@"/" stringByAppendingString:exe.lastPathComponent];
+    if ([rel hasPrefix:@"/"]) rel = [rel substringFromIndex:1];
+    NSString *winExe = [@"C:\\game\\" stringByAppendingString:[rel stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
+    NSString *winDir = [winExe stringByDeletingLastPathComponent];
+
+    if (is_32bit(exe)) setenv("MADEIRA_WOW_HOLD_WINDOWS", "1", 1);
+    else unsetenv("MADEIRA_WOW_HOLD_WINDOWS");
+
+    extern void shell_leave_debugger(void);
+    prepare_windows();
+    if (![fm fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
+
+    char *empty[] = {NULL};
+    NSMutableString *args = [NSMutableString string];
+    char *const *env = proton ? with_settings(proton, empty, args) : empty;
+    probe_log("custom game: exe=%s dir=%s prefix=%s", winExe.UTF8String, winDir.UTF8String, prefix.UTF8String);
+    return game_start(prefix, winExe, args, winDir, env, NULL, ^(int code) {
+        probe_log("custom game exited with %d", code);
+        tell(@"Game closed", [NSString stringWithFormat:@"%@ exited (code %d).", exe.lastPathComponent, code], @"Close iOSDeck", ^{ _exit(0); });
+    });
+}
 __attribute__((visibility("default"))) bool game_run(char *const argv[], char *const env[], const char *folder, void (*over)(int code)) {
     @autoreleasepool {
         if (!has_room()) return false;
